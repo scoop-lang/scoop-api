@@ -1,0 +1,44 @@
+{
+  "defaults": {
+    "macos/aarch64/": "aarch64-apple-darwin",
+    "macos/x86_64/": "x86_64-apple-darwin",
+    "linux/aarch64/": "aarch64-unknown-linux-gnu",
+    "linux/x86_64/": "x86_64-unknown-linux-gnu",
+    "linux/x86_64/musl": "x86_64-unknown-linux-musl",
+    "windows/x86_64/": "x86_64-pc-windows-msvc-ucrt"
+  },
+  "names": [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-apple-ios-simulator",
+    "aarch64-linux-gnu",
+    "aarch64-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "aarch64-unknown-linux-ohos",
+    "arm64-apple-darwin",
+    "arm64-apple-ios",
+    "arm64-apple-ios-sim",
+    "arm64-apple-ios-simulator",
+    "wasm32-unknown-wasmgc",
+    "x86_64-apple-darwin",
+    "x86_64-linux-gnu",
+    "x86_64-linux-musl",
+    "x86_64-pc-windows-msvc-ucrt",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "x86_64-w64-windows-llvm-mingw-msvcrt",
+    "x86_64-w64-windows-llvm-mingw-ucrt"
+  ],
+  "versioned": [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-macosx",
+    "arm64-apple-darwin",
+    "arm64-apple-ios",
+    "arm64-apple-macosx",
+    "x86_64-apple-darwin",
+    "x86_64-apple-macosx"
+  ]
+}

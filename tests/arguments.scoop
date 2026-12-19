@@ -1,0 +1,100 @@
+package scoop.api
+
+import scoop.json.Json
+import scoop.platform.fs.Path
+import scoop.platform.system.OsString
+import scoop.test.*
+import scoop.text.*
+
+private fun argv(values: Array<String>): Array<OsString> = Array<OsString>(values.size + 1L) {
+    OsString.fromString(if (it == 0L) "scoop-api" else values[it - 1L])
+}
+
+private fun request(values: Array<String>): Request = when (parse(argv(values))) {
+    case Action.Query(val result) -> result
+    case Action.Help(_) -> throw IllegalArgumentException(Some("unexpected help"))
+}
+
+@Test
+private class ArgumentTests {
+    @Test
+    fun globalOptionsAndLiteralArguments() {
+        val r = request(
+            [
+                "--docs=a=b",
+                "--format",
+                "text",
+                "search",
+                "--limit=+3",
+                "--offset",
+                "4",
+                "--format=json",
+                "--",
+                "--help"
+            ]
+        )
+        assertEquals(Some(Path.fromString("a=b")), r.docs)
+        assertTrue(r.json)
+        assertEquals("--help", r.selection.text)
+        assertEquals(3UL, r.selection.limit)
+        assertEquals(4UL, r.selection.offset)
+        assertEquals(20UL, request(["search", "q"]).selection.limit)
+        assertEquals(execute(argv(["help", "search"])), execute(argv(["search", "-h"])))
+        assertTrue(
+            execute(argv(["--docs", "absent", "--help"])).contains("Usage: scoop-api [OPTIONS]")
+        )
+    }
+
+    @Test
+    fun usageAndJsonErrors() {
+        val invalid = [
+            ["--bad", "--format=json"],
+            ["--format", "json", "show"],
+            ["search", "--limit", "x", "a"],
+            ["show", "x", "--offset", "1"],
+            ["show", "a", "b"],
+            ["search", "a", "--limit=0"],
+            ["show", " \t"],
+            ["--docs="],
+            ["show", "x", "--format", "yaml"],
+            ["--docs=a", "--docs=b", "show", "x"],
+            ["search", "x", "--offset=18446744073709551616"]
+        ]
+        for (values in invalid) {
+            val error = assertFailsWith<ApiError> { parse(argv(values)) }
+            assertEquals(2, error.exitCode)
+            val json = Json.parse(error.render(true))
+            assertEquals(2L, json["schema"]!!.asLong())
+            assertEquals("error", json["kind"]!!.asString())
+            assertEquals(2L, json["exitCode"]!!.asLong())
+        }
+        assertTrue(wantsJson(argv(invalid[0L])))
+        assertTrue(wantsJson(argv(invalid[1L])))
+        assertFalse(wantsJson(argv(["show", "json"])))
+        val typo = assertFailsWith<ApiError> { parse(argv(["search", "--limt", "2", "x"])) }
+        assertTrue(typo.detail.contains("a similar argument exists: '--limit'"))
+    }
+
+    @Test
+    fun targetValidationAndSelection() {
+        assertTrue(knownTarget(defaultTarget()))
+        for (
+            name in [
+                "wasm32-unknown-wasmgc",
+                "aarch64-apple-ios-sim",
+                "arm64-apple-macosx15.0",
+                "x86_64-linux-gnu",
+                "x86_64-w64-windows-llvm-mingw-ucrt"
+            ]
+        )
+            assertTrue(knownTarget(name), Some(name))
+        for (name in ["wasm32", "unknown", "aarch64-apple-darwin.", "aarch64-apple-darwin1.x"])
+            assertFalse(knownTarget(name), Some(name))
+        val bad = assertFailsWith<ApiError> { execute(argv(["--target", "bogus", "show", "x"])) }
+        assertEquals("E2301", bad.code)
+        val root = Path.fromString("selected")
+        val(path, target) = siteFor(None, Some(root), None)
+        assertEquals(Some(defaultTarget()), target)
+        assertEquals(root.resolve(Path.fromString("docs/" + defaultTarget())), path)
+    }
+}

@@ -1,0 +1,98 @@
+package scoop.api
+
+// The published site and successful responses share schema 1.
+const val schemaVersion: UInt = 1u
+
+struct SiteIndex(val schema: UInt, val target: String, val cones: Array<ConeFile>) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<SiteIndex>"])
+    public companion object : ValueDecoder<SiteIndex>
+}
+
+struct ConeFile(val key: String, val coordinate: String, val file: String) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<ConeFile>"])
+    public companion object : ValueDecoder<ConeFile>
+}
+
+class ConeData(
+    val schema: UInt,
+    val coordinate: String,
+    val declarations: Array<Declaration>,
+    val bindings: Array<Binding>
+) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<ConeData>"])
+    public companion object : ValueDecoder<ConeData>
+}
+
+struct Binding(
+    @Serialize(rename = "package") val segments: Array<String>,
+    val name: String,
+    val target: String,
+    val reexport: Boolean
+) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Binding>"])
+    public companion object : ValueDecoder<Binding>
+}
+
+class Declaration(
+    val key: String,
+    val alternateKeys: Array<String>,
+    @Serialize(emitNull = true) val parent: String?,
+    @Serialize(rename = "package") val segments: Array<String>,
+    val name: String,
+    val qualifiedName: String,
+    val kind: String,
+    val visibility: String,
+    @Serialize(emitNull = true) val property: Property?,
+    val signature: String,
+    @Serialize(emitNull = true) val receiver: String?,
+    @Serialize(emitNull = true) val equalityRequirements: Array<String>?,
+    val aliases: Array<String>,
+    val source: Source,
+    val url: String,
+    @Serialize(emitNull = true) val documentation: Documentation?,
+    val relations: Array<Relation>
+) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Declaration>", "ValueEncoder<Declaration>"])
+    public companion object : ValueDecoder<Declaration>, ValueEncoder<Declaration>
+}
+
+struct Source(
+    @Serialize(emitNull = true) val path: String?,
+    val line: ULong,
+    val byteStart: UInt,
+    val byteEnd: UInt,
+    @Serialize(emitNull = true) val url: String?
+) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Source>", "ValueEncoder<Source>"])
+    public companion object : ValueDecoder<Source>, ValueEncoder<Source>
+}
+
+struct Documentation(val markdown: String, val tags: Array<Tag>) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Documentation>", "ValueEncoder<Documentation>"])
+    public companion object : ValueDecoder<Documentation>, ValueEncoder<Documentation>
+}
+
+struct Tag(val kind: String, val label: String, val markdown: String) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Tag>", "ValueEncoder<Tag>"])
+    public companion object : ValueDecoder<Tag>, ValueEncoder<Tag>
+}
+
+struct Relation(
+    val kind: String,
+    val signature: String,
+    val origin: String,
+    @Serialize(emitNull = true) val url: String?
+) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Relation>", "ValueEncoder<Relation>"])
+    public companion object : ValueDecoder<Relation>, ValueEncoder<Relation>
+}
+
+struct Property(val getter: Accessor, @Serialize(emitNull = true) val setter: Accessor?) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Property>", "ValueEncoder<Property>"])
+    public companion object : ValueDecoder<Property>, ValueEncoder<Property>
+}
+
+struct Accessor(val visibility: String, val hidden: Boolean) {
+    @GenerateWith("scoop.codec", ["ValueDecoder<Accessor>", "ValueEncoder<Accessor>"])
+    public companion object : ValueDecoder<Accessor>, ValueEncoder<Accessor>
+}

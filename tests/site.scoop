@@ -1,0 +1,70 @@
+package scoop.api
+
+import scoop.platform.fs.*
+import scoop.test.*
+import scoop.text.*
+
+private const val siteIndex =
+    "{\"schema\":1,\"target\":\"project-target\",\"cones\":[{\"key\":\"lib\",\"coordinate\":\"test:lib:1.0.0\",\"file\":\"api/lib.json\"}]}"
+
+private const val library =
+    "{\"schema\":1,\"coordinate\":\"test:lib:1.0.0\",\"declarations\":[],\"bindings\":[]}"
+
+@Test
+private class SiteTests {
+    private val root = createTempDirectory(prefix = "api-site-")
+    private val directory = root.resolve(Path.fromString("api"))
+    private val index = directory.resolve(Path.fromString("index.json"))
+    private val file = directory.resolve(Path.fromString("lib.json"))
+
+    @BeforeTest
+    fun prepare() {
+        directory.createDirectories()
+        index.writeText(siteIndex)
+        file.writeText(library)
+    }
+
+    @AfterTest
+    fun cleanup() {
+        root.deleteRecursively()
+    }
+
+    @Test
+    fun explicitSitesHaveTheirOwnTarget() {
+        assertEquals("project-target", readSite(root, None).target)
+        val mismatch = assertFailsWith<ApiError> { readSite(root, Some("wasm32-unknown-wasmgc")) }
+        assertEquals("E1801", mismatch.code)
+        assertTrue(mismatch.detail.contains("project-target"))
+        file.writeText(library.replace("test:lib", "test:wrong"))
+        val coordinate = assertFailsWith<ApiError> { readSite(root, None) }
+        assertTrue(coordinate.detail.contains("coordinate mismatch"))
+    }
+
+    @Test
+    fun invalidDataAndMissingInput() {
+        for (bad in ["{", "[]", "{}", "{\"schema\":1,\"target\":\"x\",\"cones\":false}"]) {
+            index.writeText(bad)
+            val error = assertFailsWith<ApiError> { readSite(root, None) }
+            assertEquals("E1801", error.code)
+            assertEquals(Some("H1801"), error.help?.code)
+            assertTrue(error.detail.contains("index.json"))
+        }
+        index.writeText(siteIndex.replace("lib.json", "elsewhere.json"))
+        val missing = assertFailsWith<ApiError> { readSite(root, None) }
+        assertEquals("E2201", missing.code)
+        assertEquals(1, missing.exitCode)
+        assertTrue(missing.detail.contains("elsewhere.json"))
+    }
+
+    @Test
+    fun indexAndConeSchema() {
+        for (path in [file, index]) {
+            val original = path.readText()
+            path.writeText(original.replace("\"schema\":1", "\"schema\":99"))
+            val error = assertFailsWith<ApiError> { readSite(root, None) }
+            assertEquals("E1801", error.code)
+            assertEquals("unsupported API schema 99; expected 1", error.detail)
+            path.writeText(original)
+        }
+    }
+}

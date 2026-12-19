@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@1ee9feff8acee6b5c441f381ad0cbaa4f837f65c277cdf2483d7466a8db7bb7f
+
+  test:
+    needs: scoop
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            driver: scoop
+            reader: scoop-api
+          - runner: macos-26
+            driver: scoop
+            reader: scoop-api
+          - runner: windows-2025
+            driver: sco
+            reader: scoop-api.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-base-cones
+          ref: 1ee9feff8acee6b5c441f381ad0cbaa4f837f65c277cdf2483d7466a8db7bb7f
+          path: tools
+          sparse-checkout: .github/actions/install-scoop
+          persist-credentials: false
+      - uses: ./tools/.github/actions/install-scoop
+        with:
+          version: ${{ needs.scoop.outputs.version }}
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - name: Format, test, build and query a published site
+        shell: bash
+        env:
+          DRIVER: ${{ matrix.driver }}
+          READER: ${{ matrix.reader }}
+        run: |
+          "$DRIVER" fmt project --check
+          "$DRIVER" test project --release
+          "$DRIVER" build project --release -o "$RUNNER_TEMP/$READER"
+          python project/scripts/check_cli.py --driver "$DRIVER" --reader "$RUNNER_TEMP/$READER"

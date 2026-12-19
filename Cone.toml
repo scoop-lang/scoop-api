@@ -1,0 +1,41 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop-api"
+version = "0.1.0"
+kind = "executable"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "Scoop contributors", url = "https://github.com/scoop-lang" }]
+repository = "https://github.com/scoop-lang/scoop-api"
+homepage = "https://scoop-lang.org/"
+readme = "README.md"
+categories = ["tools"]
+keywords = ["api", "cli", "documentation", "scoop"]
+description = "离线搜索 Scoop API 文档，查看声明、重载、导入路径和源码位置"
+
+[[sources]]
+path = "src"
+
+[[sources]]
+path = "host/musl.scoop"
+when = { env = "musl" }
+
+[[sources]]
+path = "host/standard.scoop"
+when = { env = ["none", "gnu", "msvc-ucrt", "llvm-mingw-msvcrt", "llvm-mingw-ucrt"] }
+
+[dependencies]
+"scoop:scoop.charset" = "0.1.2"
+"scoop:scoop.json" = "0.1.1"
+"scoop:scoop.platform" = "0.1.2"
+"scoop:scoop.std" = "0.1.1"
+
+[test-dependencies]
+"scoop:scoop.test" = "0.1.0"
+
+[tool.install]
+subcommand = "api"
+
+[publish]
+include = ["src", "host", "data", "tests", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]

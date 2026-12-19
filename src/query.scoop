@@ -1,0 +1,170 @@
+package scoop.api
+
+import scoop.charset.unicodeLowercase
+import scoop.collections.*
+import scoop.comparisons.comparatorOf
+import scoop.flatMap
+import scoop.map
+import scoop.text.*
+
+struct Selection(
+    val kind: String,
+    val text: String,
+    val cone: String? = None,
+    val receiver: String? = None,
+    val offset: ULong = 0UL,
+    val limit: ULong = 20UL
+)
+
+struct ResultPage(
+    val schema: UInt,
+    val kind: String,
+    val status: String,
+    val target: String,
+    val total: Long,
+    val offset: ULong,
+    val items: Array<Entry>
+) {
+    @GenerateWith("scoop.codec", ["ValueEncoder<ResultPage>"])
+    public companion object : ValueEncoder<ResultPage>
+}
+
+private fun words(text: String): List<String> {
+    val tokens = ArrayList<String>()
+    var start = 0L
+    var i = 0L
+    for (c in text) {
+        if (c.toString().isBlank()) {
+            if (start < i) tokens.add(unicodeLowercase(text.slice(start, i)))
+            start = i + 1L
+        }
+        i += 1L
+    }
+    if (start < i) tokens.add(unicodeLowercase(text.slice(start, i)))
+    return tokens
+}
+
+private fun matchesCone(coordinate: String, filter: String): Boolean {
+    if (coordinate == filter) return true
+    val parts = coordinate.split(':', 3L)
+    return parts.size > 1L && parts[1L] == filter
+}
+
+private fun Entry.accepts(cone: String?, receiver: String?): Boolean {
+    if (cone !=
+        None &&
+        coordinate.map { matchesCone(it, cone!!) } !=
+        Some(true) &&
+        !imports.any { matchesCone(it.coordinate, cone!!) }
+    )
+        return false
+    if (receiver == None) return true
+    val explicit = declaration.flatMap { it.receiver }
+    val owner = declaringType?.qualifiedName
+    return explicit.map { unicodeLowercase(it).contains(receiver!!) } ==
+        Some(true) ||
+        owner.map { unicodeLowercase(it).contains(receiver!!) } ==
+        Some(true)
+}
+
+private fun Entry.names(): ArrayList<String> {
+    val result = ArrayList<String>()
+    result.add(key)
+    when (declaration) {
+        case Some(val d) -> {
+            result.add(d.name)
+            result.add(d.qualifiedName)
+        }
+
+        case None -> Unit
+    }
+    // Parent imports are useful to the caller, but are not names for the member.
+    for (source in imports) {
+        if (source.target != key) continue
+        result.add(source.path)
+        result.add(source.name)
+        result.add(source.qualifiedName())
+    }
+    return result
+}
+
+private fun Entry.searchableText(parts: ArrayList<String>): String {
+    if (coordinate != None) parts.add(coordinate!!)
+    for (source in imports)
+        parts.add(source.coordinate)
+    when (declaration) {
+        case Some(val d) -> {
+            parts.add(d.kind)
+            parts.add(d.receiver ?: "")
+            for (alias in d.aliases)
+                parts.add(alias)
+            when (d.documentation) {
+                case Some(val doc) -> {
+                    parts.add(doc.markdown)
+                    for (tag in doc.tags) {
+                        parts.add(tag.label)
+                        parts.add(tag.markdown)
+                    }
+                }
+
+                case None -> Unit
+            }
+        }
+
+        case None -> Unit
+    }
+    return unicodeLowercase(parts.joinToString(" "))
+}
+
+private struct Hit(val entry: Entry, val exact: Boolean)
+
+private val byRank = comparatorOf<Hit> { left, right ->
+    val a = left.entry
+    val b = right.entry
+    val first = a.declaration?.qualifiedName ?: ""
+    val second = b.declaration?.qualifiedName ?: ""
+    when {
+        left.exact != right.exact -> if (left.exact) -1L else 1L
+        a.coordinate != b.coordinate -> (a.coordinate ?: "").compareTo(b.coordinate ?: "")
+        first != second -> first.compareTo(second)
+        else -> a.key.compareTo(b.key)
+    }
+}
+
+fun Catalog.query(selection: Selection): ResultPage {
+    val exact = unicodeLowercase(selection.text)
+    val show = selection.kind == "show"
+    val terms = if (show) [] else words(selection.text)
+    val receiver = selection.receiver.map { unicodeLowercase(it) }
+    val hits = ArrayList<Hit>()
+    for (entry in entries) {
+        if (!entry.accepts(selection.cone, receiver)) continue
+        val names = entry.names()
+        val matched = names.any { unicodeLowercase(it) == exact }
+        if (!matched) {
+            if (show) continue
+            val description = entry.searchableText(names)
+            if (!terms.all { it in description }) continue
+        }
+        hits.add(Hit(entry, matched))
+    }
+    hits.sortWith(byRank)
+    // The command accepts unsigned 64-bit arguments, even for a page beyond the end.
+    val offset = if (show) 0UL else selection.offset
+    val start = if (offset >= hits.size.toULong()) hits.size else offset.toLong()
+    val available = hits.size - start
+    val count = if (show || selection.limit >= available.toULong())
+        available
+    else
+        selection.limit.toLong()
+    val page = Array<Entry>(count) { i -> hits[start + i].entry }
+    return ResultPage(
+        schemaVersion,
+        selection.kind,
+        if (hits.size == 0L) "empty" else "ok",
+        target,
+        hits.size,
+        offset,
+        page
+    )
+}

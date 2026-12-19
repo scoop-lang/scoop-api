@@ -1,0 +1,143 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.comparisons.comparatorOf
+
+struct Import(
+    val target: String,
+    val path: String,
+    @Serialize(rename = "package") val segments: Array<String>,
+    val name: String,
+    val coordinate: String,
+    val reexport: Boolean
+) {
+    @GenerateWith("scoop.codec", ["ValueEncoder<Import>"])
+    public companion object : ValueEncoder<Import>
+
+    fun qualifiedName(): String = if (segments.size == 0L)
+        name
+    else
+        segments.joinToString(".") + "." + name
+}
+
+struct DeclaringType(val key: String, val qualifiedName: String) {
+    @GenerateWith("scoop.codec", ["ValueEncoder<DeclaringType>"])
+    public companion object : ValueEncoder<DeclaringType>
+}
+
+class Entry(
+    val key: String,
+    @Serialize(emitNull = true) val coordinate: String?,
+    @Serialize(emitNull = true) val declaration: Declaration?,
+    @Serialize(emitNull = true) val declaringType: DeclaringType?,
+    val imports: Array<Import>
+) {
+    @GenerateWith("scoop.codec", ["ValueEncoder<Entry>"])
+    public companion object : ValueEncoder<Entry>
+}
+
+class Catalog(val target: String, val entries: Array<Entry>)
+
+private fun compareImports(a: Import, b: Import): Long {
+    if (a.target != b.target) return a.target.compareTo(b.target)
+    if (a.path != b.path) return a.path.compareTo(b.path)
+    for (
+        i in 0L until (if (a.segments.size < b.segments.size) a.segments.size else b.segments.size)
+    ) {
+        if (a.segments[i] != b.segments[i]) return a.segments[i].compareTo(b.segments[i])
+    }
+    if (a.segments.size != b.segments.size) return a.segments.size.compareTo(b.segments.size)
+    if (a.name != b.name) return a.name.compareTo(b.name)
+    if (a.coordinate != b.coordinate) return a.coordinate.compareTo(b.coordinate)
+    return if (a.reexport == b.reexport) 0L else if (a.reexport) 1L else -1L
+}
+
+private val importOrder = comparatorOf<Import>(::compareImports)
+
+private struct Definition(val coordinate: String, val declaration: Declaration)
+
+// Bindings can precede their declaration or refer to a separate, unpublished Cone.
+class CatalogBuilder {
+    private val declarations = HashMap<String, Definition>()
+    private val alternateKeys = HashMap<String, String>()
+    private val pending = ArrayList<(String, Binding)>()
+
+    fun add(cone: ConeData) {
+        for (d in cone.declarations) {
+            if (declarations.containsKey(d.key)) invalidData("duplicate API declaration " + d.key)
+            declarations.put(d.key, Definition(cone.coordinate, d))
+            for (alternate in d.alternateKeys)
+                alternateKeys.put(alternate, d.key)
+        }
+        for (binding in cone.bindings)
+            pending.add((cone.coordinate, binding))
+    }
+
+    private fun ownerOf(d: Declaration): DeclaringType? {
+        if (d.kind !in ["function", "property", "field"]) return None
+        val parent = d.parent ?: return None
+        val owner = declarations[parent]?.declaration ?: return None
+        if (owner.kind !in ["class", "struct", "enum", "interface", "object"]) return None
+        return Some(DeclaringType(owner.key, owner.qualifiedName))
+    }
+
+    fun finish(target: String): Catalog {
+        val direct = HashMap<String, ArrayList<Import>>()
+        for ((coordinate, binding) in pending) {
+            val key = alternateKeys[binding.target] ?: binding.target
+            val prefix = binding.segments.joinToString("") { part -> "`" + part + "`." }
+            val path = prefix + "`" + binding.name + "`"
+            direct
+                .getOrPut(key) { ArrayList<Import>() }
+                .add(
+                    Import(key, path, binding.segments, binding.name, coordinate, binding.reexport)
+                )
+        }
+        val entries = ArrayList<Entry>()
+        for (key in declarations.keys) {
+            val definition = declarations[key]!!
+            val d = definition.declaration
+            entries
+                .add(
+                    Entry(
+                        key,
+                        Some(definition.coordinate),
+                        Some(d),
+                        ownerOf(d),
+                        importsFor(key, direct)
+                    )
+                )
+        }
+        for (key in direct.keys) {
+            if (!declarations.containsKey(key))
+                entries.add(Entry(key, None, None, None, importsFor(key, direct)))
+        }
+        return Catalog(target, entries.toArray())
+    }
+
+    private fun importsFor(key: String, direct: Map<String, ArrayList<Import>>): Array<Import> {
+        val paths = ArrayList<Import>()
+        val seen = HashSet<String>()
+        var current = key
+        while (true) {
+            if (!seen.add(current)) invalidData("cyclic API parent at " + current)
+            when (direct[current]) {
+                case Some(val values) -> {
+                    for (value in values)
+                        paths.add(value)
+                }
+
+                case None -> Unit
+            }
+            val d = declarations[current]?.declaration ?: break
+            current = d.parent ?: break
+        }
+        if (paths.size < 2L) return paths.toArray()
+        paths.sortWith(importOrder)
+        val unique = ArrayList<Import>()
+        for (i in 0L until paths.size) {
+            if (i == 0L || compareImports(paths[i - 1L], paths[i]) != 0L) unique.add(paths[i])
+        }
+        return unique.toArray()
+    }
+}

@@ -1,0 +1,160 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.json.Json
+import scoop.test.*
+import scoop.text.*
+
+private const val provider = "examples:library:1.0.0"
+
+private const val facade = "examples:facade:1.0.0"
+
+private fun declaration(
+    key: String,
+    name: String,
+    signature: String,
+    kind: String = "function",
+    receiver: String? = None,
+    parent: String? = None,
+    alternateKeys: Array<String> = [],
+    property: Property? = None
+): Declaration = Declaration(
+    key, alternateKeys, parent, ["examples"], name,
+    (if (parent == None) "examples." else "examples.Box.") + name,
+    kind, "public", property, signature, receiver, None, ["惰性默认值"],
+    Source(Some("src/选择.scoop"), 3UL, 20u, 40u, Some("source.html#L3")),
+    "docs.html#" + key,
+    Some(Documentation("Evaluates the fallback.", [Tag("throws", "Failure", "on overflow")])), []
+)
+
+private fun catalog(): Catalog {
+    val builder = CatalogBuilder()
+    val binding = Binding(["public.api", "when"], "pick value", "alternate", true)
+    builder
+        .add(
+            ConeData(
+                1u,
+                facade,
+                [],
+                [
+                    binding,
+                    binding,
+                    Binding(["external"], "MissingSource", "external", true),
+                    Binding(["public"], "Container", "box", true)
+                ]
+            )
+        )
+    builder
+        .add(
+            ConeData(
+                1u,
+                provider,
+                [
+                    declaration(
+                        "second", "choose",
+                        "fun Option<T>.choose(): T? where requires(x: T) { x.equals(x): Boolean }",
+                        receiver = Some("Option<T>"), alternateKeys = ["alternate"]
+                    ),
+                    declaration(
+                        "first",
+                        "choose",
+                        "fun <T : Equals<T>> Option<T>.choose(): T?",
+                        receiver = Some("Option<T>")
+                    ),
+                    declaration("box", "Box", "struct Box", kind = "struct"),
+                    declaration(
+                        "value", "item", "val item: Int", kind = "property", parent = Some("box"),
+                        property = Some(Property(Accessor("public", false), None))
+                    ),
+                    declaration("extra", "chooseMore", "fun chooseMore()")
+                ],
+                [Binding(["examples"], "Box", "box", false)]
+            )
+        )
+    return builder.finish("aarch64-apple-darwin")
+}
+
+@Test
+private class QueryTests {
+    private val site = catalog()
+
+    @Test
+    fun overloadsAndPaging() {
+        val exact = site
+            .query(
+                Selection("show", "examples.CHOOSE", Some(provider), Some("option"), limit = 1UL)
+            )
+        assertEquals(2L, exact.total)
+        assertEquals("first", exact.items[0L].key)
+        assertEquals("second", exact.items[1L].key)
+        assertTrue(exact.items[1L].declaration!!.signature.contains("where requires"))
+        val page = site
+            .query(Selection("search", "Option\u{3000}惰性\tOverflow", offset = 1UL, limit = 1UL))
+        assertEquals(2L, page.total)
+        assertEquals(1L, page.items.size)
+        assertEquals("second", page.items[0L].key)
+        val beyond = site.query(Selection("search", "choose", offset = 18446744073709551615UL))
+        assertEquals("ok", beyond.status)
+        assertEquals(3L, beyond.total)
+        assertEquals(0L, beyond.items.size)
+        assertEquals("empty", site.query(Selection("search", "absent words")).status)
+        assertEquals("empty", site.query(Selection("show", "惰性默认值")).status)
+        assertEquals("first", site.query(Selection("show", "first")).items[0L].key)
+    }
+
+    @Test
+    fun aliasesAndExternalImports() {
+        val path = "`public.api`.`when`.`pick value`"
+        for (name in [path, "public.api.when.pick value", "pick value", "choose"]) {
+            val page = site.query(Selection("show", name, Some("facade")))
+            assertEquals(1L, page.total)
+            val entry = page.items[0L]
+            assertEquals("second", entry.key)
+            assertEquals(Some(provider), entry.coordinate)
+            assertEquals(1L, entry.imports.size)
+            assertEquals(path, entry.imports[0L].path)
+            assertEquals(facade, entry.imports[0L].coordinate)
+            assertTrue(entry.imports[0L].reexport)
+        }
+        val missing = site.query(Selection("show", "MissingSource"))
+        assertEquals(1L, missing.total)
+        assertTrue(renderText(missing).contains("declaration details were not published"))
+        val item = Json.parse(renderJson(missing))["items"]!![0L]
+        assertEquals("null", Json.stringify(item["declaration"]!!))
+        assertEquals("null", Json.stringify(item["coordinate"]!!))
+        assertEquals("null", Json.stringify(item["declaringType"]!!))
+    }
+
+    @Test
+    fun memberAndRendering() {
+        val item = site.query(Selection("show", "item", Some(facade), Some("BOX")))
+        assertEquals(1L, item.total)
+        assertEquals("examples.Box", item.items[0L].declaringType!!.qualifiedName)
+        assertEquals(2L, item.items[0L].imports.size)
+        assertEquals("Box", item.items[0L].imports[0L].name)
+        assertEquals(1L, site.query(Selection("show", "Container")).total)
+        assertEquals(0L, site.query(Selection("show", "item", receiver = Some("Option"))).total)
+        val text = renderText(item)
+        assertTrue(text.contains("declared on: examples.Box"))
+        assertTrue(text.contains("getter: public; setter: none"))
+        assertTrue(text.contains("source: src/选择.scoop:3"))
+        assertTrue(text.contains("@throws Failure on overflow"))
+        assertFalse(renderText(site.query(Selection("search", "item"))).contains("@throws"))
+        val d = Json.parse(renderJson(item))["items"]!![0L]["declaration"]!!
+        assertEquals("src/选择.scoop", d["source"]!!["path"]!!.asString())
+        assertEquals("null", Json.stringify(d["property"]!!["setter"]!!))
+    }
+
+    @Test
+    fun repeatedKeysAndParentCycles() {
+        val a = declaration("a", "a", "val a: Int", parent = Some("b"))
+        val b = declaration("b", "b", "val b: Int", parent = Some("a"))
+        val builder = CatalogBuilder()
+        builder.add(ConeData(1u, provider, [a, b], []))
+        val cycle = assertFailsWith<ApiError> { builder.finish("site") }
+        assertTrue(cycle.detail.contains("cyclic API parent"))
+        assertEquals("E1801", cycle.code)
+        val duplicate = assertFailsWith<ApiError> { builder.add(ConeData(1u, facade, [a], [])) }
+        assertEquals("duplicate API declaration a", duplicate.detail)
+    }
+}

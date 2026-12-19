@@ -1,0 +1,44 @@
+package scoop.api
+
+import scoop.platform.env.arguments
+import scoop.platform.io.*
+import scoop.platform.system.*
+
+fun execute(args: Array<OsString>): String {
+    return when (parse(args)) {
+        case Action.Help(val text) -> text
+
+        case Action.Query(val request) -> {
+            val(root, target) = siteFor(request.docs, request.sysroot, request.target)
+            val page = readSite(root, target).query(request.selection)
+            if (request.json) renderJson(page) else renderText(page)
+        }
+    }
+}
+
+private fun report(error: ApiError, json: Boolean): Int {
+    try {
+        standardError.writeText(error.render(json))
+    } catch (_closed: PlatformException) {
+        // A closed diagnostic pipe must not change the query's exit status.
+        return error.exitCode
+    }
+    return error.exitCode
+}
+
+fun main(): Int {
+    val args = arguments()
+    val output = try {
+        execute(args)
+    } catch (error: ApiError) {
+        return report(error, wantsJson(args))
+    }
+    try {
+        standardOutput.writeText(output)
+    } catch (error: PlatformException) {
+        if (error.kind != PlatformErrorKind.BrokenPipe) {
+            return report(ApiError(1, "E2001", ioMessage(error)), wantsJson(args))
+        }
+    }
+    return 0
+}

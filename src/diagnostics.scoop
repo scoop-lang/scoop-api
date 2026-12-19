@@ -1,0 +1,74 @@
+package scoop.api
+
+import scoop.json.*
+import scoop.platform.system.*
+
+struct Help(val code: String, val text: String)
+
+class ApiError(val exitCode: Int, val code: String, val detail: String, val help: Help? = None) :
+    Exception(Some(detail)) {
+    fun render(json: Boolean): String {
+        if (!json) {
+            val hint = when (help) {
+                case Some(val h) -> f"\nhelp[${h.code}]: ${h.text}"
+                case None -> ""
+            }
+            return f"error[${code}]: ${detail}${hint}\n"
+        }
+        val failure = this
+        val notes = jsonArray {
+            when (failure.help) {
+                case Some(val h) ->
+                    add(
+                        jsonObject {
+                            add("code", JsonValue.fromString(h.code))
+                            add("kind", JsonValue.fromString("help"))
+                            add("message", JsonValue.fromString(h.text))
+                        }
+                    )
+                case None -> Unit
+            }
+        }
+        return Json
+            .stringify(
+                jsonObject {
+                    add("code", JsonValue.fromString(failure.code))
+                    add("exitCode", JsonValue.fromLong(failure.exitCode.toLong()))
+                    add("kind", JsonValue.fromString("error"))
+                    add("message", JsonValue.fromString(failure.detail))
+                    add("notes", notes)
+                    add("schema", JsonValue.fromLong(2L))
+                }
+            ) +
+            "\n"
+    }
+}
+
+fun invalidData(message: String): Nothing = throw ApiError(1, "E1801", message)
+
+fun usageError(message: String): Nothing = throw ApiError(2, "E2001", message)
+
+fun ioMessage(error: PlatformException): String {
+    val native = error.nativeError ?: return error.message ?: error.operation
+    val detail = when (error.kind) {
+        case PlatformErrorKind.NotFound ->
+            if (native.domain == NativeErrorDomain.Win32)
+                (
+                    if (native.code == 3)
+                        "The system cannot find the path specified."
+                    else
+                        "The system cannot find the file specified."
+                )
+            else
+                "No such file or directory"
+        case PlatformErrorKind.PermissionDenied ->
+            if (native.domain == NativeErrorDomain.Win32)
+                "Access is denied."
+            else
+                "Permission denied"
+        case PlatformErrorKind.NotDirectory -> "Not a directory"
+        case PlatformErrorKind.IsDirectory -> "Is a directory"
+        else -> error.operation + " failed"
+    }
+    return f"${detail} (os error ${native.code})"
+}

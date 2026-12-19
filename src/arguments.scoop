@@ -1,0 +1,266 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.map
+import scoop.platform.fs.Path
+import scoop.platform.system.OsString
+import scoop.text.*
+
+struct Request(
+    val selection: Selection,
+    val json: Boolean,
+    val docs: Path?,
+    val sysroot: Path?,
+    val target: String?
+)
+
+enum Action {
+    Help(String), Query(Request)
+}
+
+private val globals = ["--sysroot", "--docs", "--target", "--cone", "--receiver", "--format"]
+
+private const val formats = "\n  [possible values: text, json]"
+
+fun wantsJson(args: Array<OsString>): Boolean {
+    for (i in 0L until args.size) {
+        val token = args[i].display()
+        if (token ==
+            "--format=json" ||
+            (token == "json" && i > 0L && args[i - 1L].display() == "--format")
+        )
+            return true
+    }
+    return false
+}
+
+private fun OsString.text(): String = try {
+    decodeUtf8()
+} catch (_error: CharacterCodingException) {
+    badSyntax("invalid UTF-8 was detected in one or more arguments")
+}
+
+private fun missing(name: String): Nothing {
+    val choices = if (name == "--format") formats else ""
+    badSyntax(f"a value is required for '${name.metavar()}' but none was supplied" + choices)
+}
+
+private fun number(name: String, value: String): ULong {
+    val parsed = value.toULongOrNone()
+    if (parsed != None) return parsed!!
+    val digits = value.removePrefix("+")
+    val reason = when {
+        value == "" -> "cannot parse integer from empty string"
+        digits != "" && digits.all { it in '0'..'9' } -> "number too large to fit in target type"
+        else -> "invalid digit found in string"
+    }
+    badSyntax(f"invalid value '${value}' for '${name.metavar()}': ${reason}")
+}
+
+private fun isFlag(value: String): Boolean = value.startsWith("-") && value != "-"
+
+// Global options may occur on either side of the subcommand. A local spelling
+// overrides the global value, but repetitions at the same level are errors.
+private class Parser(val program: String, val args: Array<OsString>) {
+    private var command = ""
+    private var argument: String?
+    private var index = 1L
+    private val options = HashMap<String, OsString>()
+    private val seen = ArrayList<String>()
+    private var offset = 0UL
+    private var limit = 20UL
+
+    private fun synopsis(): String = usage(program, command)
+
+    private fun currentUsage(): String {
+        if (seen.size == 0L && argument == None) return synopsis()
+        return usage(program, command, seen.joinToString("") { it.metavar() + " " })
+    }
+
+    private fun unknownCommand(value: String, suggest: Boolean = true): Nothing = badSyntax(
+        f"unrecognized subcommand '${value}'" +
+            (if (suggest) tip(value, "subcommand", ["search", "show", "help"]) else ""),
+        synopsis()
+    )
+
+    private fun unexpected(value: String): Nothing {
+        val flag = value.removePrefix("--")
+        val choices = globals.map { it.removePrefix("--") }.toMutableList()
+        choices.add("help")
+        if (command == "search") {
+            choices.add("limit")
+            choices.add("offset")
+        }
+        val similar = if (value.startsWith("--")) suggestions(flag, choices).lastOrNone() else None
+        val tip = when {
+            similar != None -> {
+                val suggested = "--" + similar!!
+                if (suggested !in seen) seen.add(suggested)
+                f"\n\n  tip: a similar argument exists: '${suggested}'"
+            }
+
+            command != "" -> f"\n\n  tip: to pass '${value}' as a value, use '-- ${value}'"
+
+            value.startsWith("--") &&
+                (index until args.size).any { args[it].display() == "search" } -> {
+                val option = suggestions(flag, ["limit", "offset"]).lastOrNone()
+                if (option == None) "" else f"\n\n  tip: 'search --${option!!}' exists"
+            }
+
+            else -> ""
+        }
+        badSyntax(f"unexpected argument '${value}' found" + tip, currentUsage())
+    }
+
+    private fun help(): Action {
+        while (index < args.size) {
+            val name = args[index].text()
+            if (command != "" || name !in ["show", "search", "help"]) unknownCommand(name, false)
+            command = name
+            index += 1L
+        }
+        return Action.Help(helpText(program, command))
+    }
+
+    private fun option(name: String, raw: OsString, attached: Boolean) {
+        if (name !in globals && !(command == "search" && name in ["--limit", "--offset"]))
+            unexpected(name)
+        if (name in seen)
+            badSyntax(f"the argument '${name.metavar()}' cannot be used multiple times", synopsis())
+        val value = if (attached) {
+            // Host paths can contain non-UTF-8 bytes. Strip only the ASCII option prefix.
+            val bytes = raw.toByteArray()
+            val start = name.byteLength + 1L
+            OsString.fromByteArray(Array<Byte>(bytes.size - start) { bytes[start + it] })
+        } else {
+            if (index >= args.size) missing(name)
+            val next = args[index]
+            val token = next.display()
+            if (token.startsWith("--")) {
+                val nextName = token.split('=', 2L)[0L]
+                if (nextName !in
+                    globals &&
+                    nextName !in
+                    ["--", "--help"] &&
+                    !(command == "search" && nextName in ["--limit", "--offset"])
+                )
+                    unexpected(nextName)
+                missing(name)
+            }
+            if (token == "-h") missing(name)
+            if (isFlag(token)) unexpected(token.slice(0L, 2L))
+            index += 1L
+            next
+        }
+        if (name == "--docs" || name == "--sysroot") {
+            if (value.toByteArray().size == 0L) missing(name)
+        } else {
+            val text = value.text()
+            when (name) {
+                case "--limit" -> limit = number(name, text)
+                case "--offset" -> offset = number(name, text)
+
+                case "--format" -> {
+                    if (text == "") missing(name)
+                    if (text != "text" && text != "json")
+                        badSyntax(
+                            f"invalid value '${text}' for '--format <FORMAT>'" +
+                                formats +
+                                tip(text, "value", ["text", "json"])
+                        )
+                }
+
+                else -> Unit
+            }
+        }
+        seen.add(name)
+        options.put(name, value)
+    }
+
+    fun parse(): Action {
+        var literal = false
+        while (index < args.size) {
+            val raw = args[index]
+            val token = raw.display()
+            index += 1L
+            if (!literal && token == "--") {
+                literal = true
+            } else if (!literal && isFlag(token)) {
+                val name = if (token.startsWith("--"))
+                    token.split('=', 2L)[0L]
+                else
+                    token.slice(0L, 2L)
+                if (name == "-h" || name == "--help") {
+                    if (token.startsWith("--help=")) {
+                        val attached = token.removePrefix("--help=")
+                        badSyntax(
+                            f"unexpected value '${
+                                attached
+                            }' for '--help' found; no more were expected",
+                            usage(program, command, "--help ")
+                        )
+                    }
+                    return Action.Help(helpText(program, command))
+                }
+                option(name, raw, name != token)
+            } else if (command == "") {
+                if (literal) {
+                    val tip = if (token in ["search", "show", "help"])
+                        f"\n\n  tip: subcommand '${
+                            token
+                        }' exists; to use it, remove the '--' before it"
+                    else
+                        ""
+                    badSyntax(f"unexpected argument '${token}' found" + tip, synopsis())
+                }
+                if (token == "help") return help()
+                if (token != "search" && token != "show") unknownCommand(token)
+                command = token
+                seen.clear()
+            } else if (argument != None) {
+                badSyntax(f"unexpected argument '${token}' found", synopsis())
+            } else {
+                argument = Some(raw.text())
+            }
+        }
+        if (command == "") {
+            if (options.size == 0L) usageError(helpText(program, ""))
+            badSyntax(
+                f"'${
+                    program
+                }' requires a subcommand but one was not provided\n  [subcommands: search, show, help]",
+                synopsis()
+            )
+        }
+        val text = argument ?:
+            badSyntax(
+                "the following required arguments were not provided:\n  " + positional(command),
+                usage(program, command, seen.joinToString("") { it.metavar() + " " })
+            )
+        if (text.isBlank() || limit == 0UL)
+            throw ApiError(2, "E2503", "query must be nonempty and limit must be positive")
+        val selection = Selection(
+            command,
+            text,
+            options["--cone"]?.text(),
+            options["--receiver"]?.text(),
+            offset,
+            limit
+        )
+        return Action
+            .Query(
+                Request(
+                    selection,
+                    options["--format"]?.text() == Some("json"),
+                    options["--docs"].map { Path.fromOsString(it) },
+                    options["--sysroot"].map { Path.fromOsString(it) },
+                    options["--target"]?.text()
+                )
+            )
+    }
+}
+
+fun parse(args: Array<OsString>): Action {
+    val program = Path.fromOsString(args[0L]).fileName?.display() ?: "scoop-api"
+    return Parser(program, args).parse()
+}

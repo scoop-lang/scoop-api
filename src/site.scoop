@@ -1,0 +1,136 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.compiler.includeStr
+import scoop.json.*
+import scoop.map
+import scoop.platform.env.*
+import scoop.platform.fs.*
+import scoop.platform.system.*
+import scoop.text.*
+
+private val targets = Json.parse(includeStr("../data/targets.json"))
+
+fun defaultTarget(): String {
+    val os = when (operatingSystem) {
+        case OperatingSystem.Windows -> "windows"
+        case OperatingSystem.Darwin -> "macos"
+        case OperatingSystem.Linux -> "linux"
+        else -> "unknown"
+    }
+    val arch = when (architecture) {
+        case Architecture.Aarch64 -> "aarch64"
+        case Architecture.X86_64 -> "x86_64"
+        else -> "unknown"
+    }
+    return targets["defaults"]!![f"${os}/${arch}/${hostEnvironment}"]?.asString() ?:
+        throw ApiError(
+            2,
+            "E2301",
+            "unknown host default",
+            Some(Help("H2001", "provide --target or --docs"))
+        )
+}
+
+// Validation accepts compiler aliases but does not rewrite the requested site name.
+fun knownTarget(name: String): Boolean {
+    if (targets["names"]!!.elements().any { it.asString() == name }) return true
+    for (prefix in targets["versioned"]!!.elements()) {
+        val start = prefix.asString()
+        if (name == start) return true
+        if (!name.startsWith(start)) continue
+        val suffix = name.removePrefix(start).trimStart { it == '.' }
+        if (suffix.split('.').all { part -> part != "" && part.all { it in '0'..'9' } }) return true
+    }
+    return false
+}
+
+private fun installedRoot(): Path? {
+    var current = try {
+        executablePath()
+    } catch (error: PlatformException) {
+        throw ApiError(1, "E2201", ioMessage(error))
+    }
+    for (component in ["commands", "scoop", "libexec"]) {
+        current = current.parent ?: return None
+        if (current.fileName?.display() != Some(component)) return None
+    }
+    return current.parent
+}
+
+fun installationRoot(explicit: Path?): Path = explicit ?:
+    installedRoot() ?:
+    environmentVariable("SCOOP_SYSROOT").map { Path.fromOsString(it) } ?:
+    throw ApiError(
+        1,
+        "E2302",
+        "cannot locate installed documentation",
+        Some(
+            Help(
+                "H2301",
+                "provide --sysroot or --docs, or install scoop-api in <SYSROOT>/libexec/scoop/commands"
+            )
+        )
+    )
+
+fun siteFor(docs: Path?, sysroot: Path?, target: String?): (Path, String?) {
+    val selected = if (docs == None && target == None) Some(defaultTarget()) else target
+    if (selected != None && !knownTarget(selected!!)) {
+        throw ApiError(2, "E2301", "unknown complete target " + Json.encodeToString(selected!!))
+    }
+    val path = docs ?: installationRoot(sysroot).resolve(Path.fromString("docs/" + selected!!))
+    return (path, selected)
+}
+
+private fun <T> read(path: Path, codec: ValueDecoder<T>, help: Help? = None): T {
+    try {
+        return Json.decodeFromString(path.readText(), codec)
+    } catch (error: PlatformException) {
+        throw ApiError(1, "E2201", f"cannot read ${path.display()}: ${ioMessage(error)}", help)
+    } catch (error: CharacterCodingException) {
+        throw ApiError(
+            1,
+            "E1801",
+            f"invalid API data ${path.display()}: invalid UTF-8 at byte ${error.byteOffset}",
+            help
+        )
+    } catch (error: DecodingException) {
+        val reason = error.message ?: "invalid JSON"
+        throw ApiError(1, "E1801", f"invalid API data ${path.display()}: ${reason}", help)
+    }
+}
+
+private fun checkSchema(schema: UInt) {
+    if (schema != schemaVersion)
+        invalidData(f"unsupported API schema ${schema}; expected ${schemaVersion}")
+}
+
+fun readSite(root: Path, target: String?): Catalog {
+    val help = Help(
+        "H1801",
+        "generate documentation explicitly with scoop doc, or update installed documentation with scoop-install docs"
+    )
+    val index = read(
+        root.resolve(Path.fromString("api/index.json")),
+        SiteIndex.Companion,
+        Some(help)
+    )
+    checkSchema(index.schema)
+    if (target != None && index.target != target!!) {
+        invalidData(f"documentation target is ${index.target}, requested ${target!!}")
+    }
+    val catalog = CatalogBuilder()
+    for (reference in index.cones) {
+        val path = try {
+            root.resolve(Path.fromString(reference.file))
+        } catch (_error: IllegalArgumentException) {
+            throw ApiError(1, "E2201", f"cannot read ${reference.file}: invalid path")
+        }
+        val cone = read(path, ConeData.Companion)
+        checkSchema(cone.schema)
+        if (cone.coordinate != reference.coordinate)
+            invalidData("API coordinate mismatch in " + reference.file)
+        catalog.add(cone)
+    }
+    return catalog.finish(index.target)
+}

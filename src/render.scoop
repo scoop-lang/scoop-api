@@ -1,0 +1,109 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.json.*
+
+private fun StringBuilder.line(text: String) {
+    append(text)
+    append('\n')
+}
+
+private fun StringBuilder.details(d: Declaration) {
+    when (d.documentation) {
+        case Some(val doc) -> {
+            line(doc.markdown)
+            for (tag in doc.tags)
+                line(f"@${tag.kind} ${tag.label} ${tag.markdown}")
+        }
+
+        case None -> line("Documentation: not recorded.")
+    }
+    val path = d.source.path ?: "not provided"
+    line(f"source: ${path}:${d.source.line}")
+    line("documentation: " + d.url)
+}
+
+private fun StringBuilder.declaration(entry: Entry, d: Declaration, show: Boolean) {
+    val coordinate = entry.coordinate ?: ""
+    line(f"${d.qualifiedName} [${coordinate}]")
+    line(d.signature)
+    line("key: " + entry.key)
+    if (d.receiver != None) line("receiver: " + d.receiver!!)
+    when (entry.declaringType) {
+        case Some(val owner) -> line("declared on: " + owner.qualifiedName)
+        case None -> Unit
+    }
+    when (d.property) {
+        case Some(val property) -> {
+            val setter = property.setter?.visibility ?: "none"
+            line(f"getter: ${property.getter.visibility}; setter: ${setter}")
+        }
+
+        case None -> Unit
+    }
+    when (d.equalityRequirements) {
+        case Some(val requirements) ->
+            line("derived equality requires each component: " + requirements.joinToString(", "))
+        case None -> Unit
+    }
+    if (show) details(d)
+}
+
+fun renderText(page: ResultPage): String {
+    val output = StringBuilder()
+    output
+        .line(
+            f"${page.target} · ${page.total} matches, showing ${page.items.size} from ${
+                page.offset
+            }"
+        )
+    for (entry in page.items) {
+        output.append('\n')
+        when (entry.declaration) {
+            case Some(val d) -> output.declaration(entry, d, page.kind == "show")
+            case None -> output.line(entry.key + ": declaration details were not published")
+        }
+        for (source in entry.imports) {
+            val suffix = if (source.reexport) " (re-export)" else ""
+            output.line(f"import ${source.path} · dependency ${source.coordinate}${suffix}")
+        }
+    }
+    output
+        .line(
+            "\nThese APIs are documented for this target; add the actual dependency and import before use. Use scoop-lsp query for expressions in your project."
+        )
+    return output.toString()
+}
+
+// Preserve field order and the two-space indentation of published query responses.
+private fun pretty(value: JsonValue, indent: String): String {
+    val nested = indent + "  "
+    val separator = ",\n" + nested
+    return when (value.kind) {
+        case JsonValueKind.Array ->
+            if (value.size == 0L)
+                "[]"
+            else
+                value
+                    .elements()
+                    .joinToString(separator, "[\n" + nested, "\n" + indent + "]") {
+                        pretty(it, nested)
+                    }
+        case JsonValueKind.Object ->
+            if (value.size == 0L)
+                "{}"
+            else
+                value
+                    .members()
+                    .joinToString(separator, "{\n" + nested, "\n" + indent + "}") {
+                        Json.encodeToString(it._1) + ": " + pretty(it._2, nested)
+                    }
+        else -> Json.stringify(value)
+    }
+}
+
+fun renderJson(page: ResultPage): String = pretty(
+    Json.encodeToValue(page, ResultPage.Companion),
+    ""
+) +
+    "\n"

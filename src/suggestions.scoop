@@ -1,0 +1,52 @@
+package scoop.api
+
+import scoop.collections.*
+
+// Match clap's Jaro scoring on Unicode scalars for usage diagnostics only.
+private fun similarity(input: Array<Char>, candidate: Array<Char>): Double {
+    val longest = if (input.size > candidate.size) input.size else candidate.size
+    val radius = if (longest < 2L) 0L else longest / 2L - 1L
+    val used = MutableArray<Boolean>(candidate.size) { false }
+    val matched = ArrayList<Char>()
+    for (i in 0L until input.size) {
+        for (j in 0L until candidate.size) {
+            if (used[j] || i > j + radius || j > i + radius) continue
+            if (input[i] == candidate[j]) {
+                used[j] = true
+                matched.add(input[i])
+                break
+            }
+        }
+    }
+    if (matched.size == 0L) return 0.0
+    var differences = 0L
+    var index = 0L
+    for (j in 0L until candidate.size) {
+        if (!used[j]) continue
+        if (matched[index] != candidate[j]) differences += 1L
+        index += 1L
+    }
+    val count = matched.size.toDouble()
+    val ordered = (matched.size - differences / 2L).toDouble()
+    return (count / input.size.toDouble() + count / candidate.size.toDouble() + ordered / count) /
+        3.0
+}
+
+fun suggestions(value: String, choices: List<String>): List<String> {
+    val input = value.toCharArray()
+    return choices
+        .map { (it, similarity(input, it.toCharArray())) }
+        .filter { it._2 > 0.7 }
+        .sortedBy { it._2 }
+        .map { it._1 }
+}
+
+fun tip(value: String, kind: String, choices: List<String>): String {
+    val matches = suggestions(value, choices)
+    if (matches.size == 0L) return ""
+    val names = matches.joinToString(", ") { "'" + it + "'" }
+    return if (matches.size == 1L)
+        f"\n\n  tip: a similar ${kind} exists: ${names}"
+    else
+        f"\n\n  tip: some similar ${kind}s exist: ${names}"
+}
