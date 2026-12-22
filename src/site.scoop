@@ -4,6 +4,7 @@ import scoop.collections.*
 import scoop.compiler.includeStr
 import scoop.json.*
 import scoop.map
+import scoop.orElse
 import scoop.platform.env.*
 import scoop.platform.fs.*
 import scoop.platform.system.*
@@ -32,18 +33,24 @@ fun defaultTarget(): String {
         )
 }
 
-// Validation accepts compiler aliases but does not rewrite the requested site name.
-fun knownTarget(name: String): Boolean {
-    if (targets["names"]!!.elements().any { it.asString() == name }) return true
-    for (prefix in targets["versioned"]!!.elements()) {
-        val start = prefix.asString()
-        if (name == start) return true
+// Published sites keep their literal names. The driver writes canonical triples.
+private fun canonicalTarget(name: String): String? {
+    val exact = targets["names"]!![name]?.asString()
+    if (exact != None) return exact
+    for ((start, value) in targets["versioned"]!!.members()) {
+        if (name == start) return Some(value.asString())
         if (!name.startsWith(start)) continue
         val suffix = name.removePrefix(start).trimStart { it == '.' }
-        if (suffix.split('.').all { part -> part != "" && part.all { it in '0'..'9' } }) return true
+        if (suffix.split('.').all { part -> part != "" && part.all { it in '0'..'9' } })
+            return Some(value.asString())
     }
-    return false
+    return None
 }
+
+fun knownTarget(name: String): Boolean = canonicalTarget(name) != None
+
+fun generationTarget(name: String): String = canonicalTarget(name) ?:
+    throw ApiError(2, "E2301", "unknown complete target " + Json.encodeToString(name))
 
 private fun installedRoot(): Path? {
     var current = try {
@@ -58,9 +65,11 @@ private fun installedRoot(): Path? {
     return current.parent
 }
 
-fun installationRoot(explicit: Path?): Path = explicit ?:
-    installedRoot() ?:
-    environmentVariable("SCOOP_SYSROOT").map { Path.fromOsString(it) } ?:
+fun selectedRoot(explicit: Path?): Path? = explicit
+    .orElse { installedRoot() }
+    .orElse { environmentVariable("SCOOP_SYSROOT").map { Path.fromOsString(it) } }
+
+fun installationRoot(explicit: Path?): Path = selectedRoot(explicit) ?:
     throw ApiError(
         1,
         "E2302",
@@ -105,7 +114,7 @@ private fun checkSchema(schema: UInt) {
         invalidData(f"unsupported API schema ${schema}; expected ${schemaVersion}")
 }
 
-fun readSite(root: Path, target: String?): Catalog {
+fun readIndex(root: Path, target: String?): SiteIndex {
     val help = Help(
         "H1801",
         "generate documentation explicitly with scoop doc, or update installed documentation with scoop-install docs"
@@ -119,6 +128,12 @@ fun readSite(root: Path, target: String?): Catalog {
     if (target != None && index.target != target!!) {
         invalidData(f"documentation target is ${index.target}, requested ${target!!}")
     }
+    return index
+}
+
+fun readSite(root: Path, target: String?): Catalog = readCatalog(root, readIndex(root, target))
+
+fun readCatalog(root: Path, index: SiteIndex): Catalog {
     val catalog = CatalogBuilder()
     for (reference in index.cones) {
         val path = try {

@@ -1,0 +1,147 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.io.encoding.Base64
+import scoop.json.*
+import scoop.map
+import scoop.platform.env.*
+import scoop.platform.fs.*
+import scoop.platform.process.*
+import scoop.platform.system.*
+import scoop.text.*
+
+struct GeneratedSite(val root: Path, val coneCount: Long, val catalog: Catalog)
+
+fun Path.at(name: String): Path = resolve(Path.fromString(name))
+
+private fun CommandBuilder.word(text: String) {
+    arg(OsString.fromString(text))
+}
+
+// Only explicit generation modes construct a driver. The Scoop dispatcher
+// provides both paths. A standalone reader can also run with just PATH.
+class Generator(options: Options) {
+    val target = options.target ?: defaultTarget()
+    val canonical = generationTarget(target)
+    val sysroot = selectedRoot(options.sysroot).map { currentDirectory().resolve(it) }
+    private val name = if (operatingSystem == OperatingSystem.Windows) "sco.exe" else "scoop"
+    val driver = environmentVariable("SCOOP_DRIVER").map { Path.fromOsString(it) } ?:
+        sysroot?.at("bin/" + name) ?:
+        Path.fromString(name)
+
+    private fun run(action: String, help: Help?, configure: CommandBuilder.() -> Unit): String {
+        val root = sysroot
+        val process = command(driver) {
+            if (root != None) {
+                word("--sysroot")
+                arg(root!!.toOsString())
+            }
+            configure(this)
+            stdin = Stdio.Null
+            stdout = Stdio.Pipe
+            stderr = Stdio.Pipe
+        }
+        val output = try {
+            process.spawn(searchPath = !driver.isAbsolute).use { it.communicate() }
+        } catch (error: PlatformException) {
+            throw ApiError(1, "E2202", f"cannot run ${driver.display()}: ${ioMessage(error)}")
+        }
+        val reason = when (output.status) {
+            case ExitStatus.Exited(val code) -> {
+                if (code == 0) return String.fromUtf8Lossy(output.stdout)
+                f"exit ${code}"
+            }
+
+            case ExitStatus.Signaled(val signal) -> f"signal ${signal}"
+        }
+        val log = String.fromUtf8Lossy(output.stderr).trim()
+        val detail = if (log != "") log else String.fromUtf8Lossy(output.stdout).trim()
+        throw ApiError(1, "E2202", f"scoop ${action} failed (${reason})\n${detail}", help)
+    }
+
+    fun project(input: Path?): GeneratedSite {
+        // Use PM's selection so a workspace default member and an explicit
+        // member path use the very same site, including from a subdirectory.
+        val output = run("pm members", None) {
+            word("pm")
+            word("--diagnostic-format")
+            word("human")
+            word("members")
+            word("--json")
+            if (input != None) arg(currentDirectory().resolve(input!!).toOsString())
+        }
+        val members = Json
+            .parse(output)
+            .required("members")
+            .elements()
+            .filter { it.required("selected").asBoolean() }
+        if (members.size != 1L)
+            throw ApiError(
+                2,
+                "E2001",
+                "expected one selected Cone, specify a workspace member directory"
+            )
+        val member = memberDirectory(members[0L].required("directory"))
+        val hint = Help(
+            "H2101",
+            "check the project with scoop pm resolve, or use scoop pm fetch for missing locked packages"
+        )
+        return document(member, member.at("target/scoop-api/" + canonical), true, hint)
+    }
+
+    fun document(
+        project: Path,
+        output: Path,
+        frozen: Boolean,
+        hint: Help,
+        expected: String? = None
+    ): GeneratedSite {
+        val requested = target
+        val _ = run("doc", Some(hint)) {
+            word("doc")
+            arg(project.toOsString())
+            word(if (frozen) "--frozen" else "--offline")
+            word("--target")
+            word(requested)
+            word("--output-dir")
+            arg(output.toOsString())
+        }
+        val index = readIndex(output, Some(canonical))
+        if (expected != None && !index.cones.any { it.coordinate == expected!! })
+            invalidData("no documentation was published for " + expected!!)
+        return GeneratedSite(output, index.cones.size, readCatalog(output, index))
+    }
+}
+
+private fun JsonValue.required(key: String): JsonValue = this[key] ?:
+    invalidData("missing field in scoop pm members output: " + key)
+
+private fun memberDirectory(value: JsonValue): Path {
+    val encoding = value.required("encoding").asString()
+    val bytes = Base64.Default.decode(value.required("bytes").asString())
+    val native = if (operatingSystem == OperatingSystem.Windows) {
+        if (encoding != "WindowsWtf16Le" || bytes.size % 2L != 0L)
+            invalidData("expected a Windows path in scoop pm members output")
+        OsString
+            .fromUtf16(
+                Array<UShort>(bytes.size / 2L) { i ->
+                    ((bytes[2L * i].toInt() and 255) + 256 * (bytes[2L * i + 1L].toInt() and 255))
+                        .toUShort()
+                }
+            )
+    } else {
+        if (encoding != "UnixBytes") invalidData("expected a Unix path in scoop pm members output")
+        OsString.fromByteArray(bytes)
+    }
+    val directory = Path.fromOsString(native)
+    if (!directory.isAbsolute) invalidData("expected an absolute Cone directory")
+    return directory
+}
+
+fun projectSite(input: Path?, options: Options): GeneratedSite = try {
+    Generator(options).project(input)
+} catch (error: DecodingException) {
+    invalidData(error.message ?: "invalid scoop pm members output")
+} catch (error: IllegalArgumentException) {
+    invalidData(error.message ?: "invalid member directory")
+}

@@ -10,6 +10,7 @@ else
 fun positional(command: String): String = when (command) {
     case "show" -> "<SYMBOL>"
     case "search" -> "<QUERY>"
+    case "refresh" -> "[PROJECT]"
     else -> "<COMMAND>"
 }
 
@@ -25,10 +26,20 @@ fun helpText(program: String, command: String): String {
             program +
             " help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n"
     val title = usage(program, command)
-    val header = if (command == "") {
-        "Search published Scoop API documentation without building\n\n" +
+    val common = "      --sysroot <SYSROOT>    Scoop installation root\n" +
+        "      --target <TARGET>      Target for documentation\n" +
+        "      --format <FORMAT>      [default: text] [possible values: text, json]\n" +
+        "  -h, --help                 Print help\n"
+    if (command == "refresh")
+        return "Generate or update a project's documentation offline with scoop doc --frozen\n\n" +
             title +
-            "\n\nCommands:\n  search  \n  show    \n  help    Print this message or the help of the given subcommand(s)\n"
+            "\n\nArguments:\n  [PROJECT]  Cone directory or Cone.toml (default: current project)\n" +
+            "\nOptions:\n" +
+            common
+    val header = if (command == "") {
+        "Search Scoop API documentation offline\n\n" +
+            title +
+            "\n\nCommands:\n  search   Search public declarations\n  show     Show an exact match\n  refresh  Generate or update project documentation\n  help     Print this message or the help of the given subcommand(s)\n"
     } else {
         title + "\n\nArguments:\n  " + positional(command) + "  \n"
     }
@@ -37,14 +48,13 @@ fun helpText(program: String, command: String): String {
     return header +
         "\nOptions:\n" +
         limit +
-        "      --sysroot <SYSROOT>    \n" +
         "      --docs <DOCS>          A concrete documentation site containing api/index.json\n" +
+        "      --project <PROJECT>    Run scoop doc --frozen for a Cone and query its dependencies\n" +
+        "      --package <PACKAGE>    Document a cached library offline (group:name:version)\n" +
         offset +
-        "      --target <TARGET>      \n" +
         "      --cone <CONE>          Exact library name or full coordinate, including re-export providers\n" +
         "      --receiver <RECEIVER>  \n" +
-        "      --format <FORMAT>      [default: text] [possible values: text, json]\n" +
-        "  -h, --help                 Print help\n"
+        common
 }
 
 fun badSyntax(reason: String, synopsis: String = ""): Nothing {

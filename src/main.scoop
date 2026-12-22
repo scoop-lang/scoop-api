@@ -4,14 +4,31 @@ import scoop.platform.env.arguments
 import scoop.platform.io.*
 import scoop.platform.system.*
 
+private fun query(request: Request): ResultPage {
+    val options = request.options
+    val selection = request.selection
+    val site = request.site
+    return when (site) {
+        case Site.Project(val input) -> projectSite(Some(input), options).catalog.query(selection)
+        case Site.Package(val coordinate) ->
+            packageSite(coordinate, options).catalog.query(selection, Some(coordinate))
+
+        case Site.ReadOnly(val docs) -> {
+            val(root, target) = siteFor(docs, options.sysroot, options.target)
+            readSite(root, target).query(selection)
+        }
+    }
+}
+
 fun execute(args: Array<OsString>): String {
     return when (parse(args)) {
         case Action.Help(val text) -> text
+        case Action.Refresh(val input, val options) ->
+            renderRefresh(projectSite(input, options), options.json)
 
         case Action.Query(val request) -> {
-            val(root, target) = siteFor(request.docs, request.sysroot, request.target)
-            val page = readSite(root, target).query(request.selection)
-            if (request.json) renderJson(page) else renderText(page)
+            val page = query(request)
+            if (request.options.json) renderJson(page) else renderText(page)
         }
     }
 }
@@ -32,6 +49,8 @@ fun main(): Int {
         execute(args)
     } catch (error: ApiError) {
         return report(error, wantsJson(args))
+    } catch (error: PlatformException) {
+        return report(ApiError(1, "E2201", ioMessage(error)), wantsJson(args))
     }
     try {
         standardOutput.writeText(output)

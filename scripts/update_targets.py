@@ -12,12 +12,15 @@ def main():
     args = parser.parse_args()
     with args.catalog.open("rb") as source:
         catalog = tomllib.load(source)
-    names = {catalog["wasm_gc"]["canonical"]}
-    versioned = set()
+    wasm = catalog["wasm_gc"]["canonical"]
+    names = {wasm: wasm}
+    versioned = {}
     for target in catalog["targets"]:
-        names.add(target["canonical"])
-        names.update(target.get("aliases", []))
-        versioned.update(target.get("versioned_aliases", []))
+        canonical = target["canonical"]
+        for name in [canonical, *target.get("aliases", [])]:
+            names[name] = canonical
+        for prefix in target.get("versioned_aliases", []):
+            versioned[prefix] = canonical
     defaults = {
         "/".join((host["os"], host["arch"], host["environment"])): host[
             "default_target"
@@ -26,8 +29,8 @@ def main():
     }
     data = {
         "defaults": defaults,
-        "names": sorted(names),
-        "versioned": sorted(versioned),
+        "names": dict(sorted(names.items())),
+        "versioned": dict(sorted(versioned.items())),
     }
     output = Path(__file__).resolve().parents[1] / "data" / "targets.json"
     output.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

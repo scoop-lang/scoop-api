@@ -131,13 +131,14 @@ private val byRank = comparatorOf<Hit> { left, right ->
     }
 }
 
-fun Catalog.query(selection: Selection): ResultPage {
+fun Catalog.query(selection: Selection, scope: String? = None): ResultPage {
     val exact = unicodeLowercase(selection.text)
     val show = selection.kind == "show"
     val terms = if (show) [] else words(selection.text)
     val receiver = selection.receiver.map { unicodeLowercase(it) }
     val hits = ArrayList<Hit>()
     for (entry in entries) {
+        if (scope != None && !entry.accepts(scope, None)) continue
         if (!entry.accepts(selection.cone, receiver)) continue
         val names = entry.names()
         val matched = names.any { unicodeLowercase(it) == exact }

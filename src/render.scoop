@@ -107,3 +107,21 @@ fun renderJson(page: ResultPage): String = pretty(
     ""
 ) +
     "\n"
+
+fun renderRefresh(site: GeneratedSite, json: Boolean): String {
+    val target = site.catalog.target
+    val path = site.root.display()
+    if (!json) return f"${target} · ${site.coneCount} Cones\n${path}\n"
+    return pretty(
+        jsonObject {
+            add("schema", JsonValue.fromLong(1L))
+            add("kind", JsonValue.fromString("refresh"))
+            add("status", JsonValue.fromString("ok"))
+            add("target", JsonValue.fromString(target))
+            add("docs", JsonValue.fromString(path))
+            add("coneCount", JsonValue.fromLong(site.coneCount))
+        },
+        ""
+    ) +
+        "\n"
+}

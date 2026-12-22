@@ -12,7 +12,7 @@ private fun argv(values: Array<String>): Array<OsString> = Array<OsString>(value
 
 private fun request(values: Array<String>): Request = when (parse(argv(values))) {
     case Action.Query(val result) -> result
-    case Action.Help(_) -> throw IllegalArgumentException(Some("unexpected help"))
+    else -> throw IllegalArgumentException(Some("expected query"))
 }
 
 @Test
@@ -33,8 +33,11 @@ private class ArgumentTests {
                 "--help"
             ]
         )
-        assertEquals(Some(Path.fromString("a=b")), r.docs)
-        assertTrue(r.json)
+        when (r.site) {
+            case Site.ReadOnly(val path) -> assertEquals(Some(Path.fromString("a=b")), path)
+            else -> fail(Some("expected --docs"))
+        }
+        assertTrue(r.options.json)
         assertEquals("--help", r.selection.text)
         assertEquals(3UL, r.selection.limit)
         assertEquals(4UL, r.selection.offset)
@@ -76,8 +79,73 @@ private class ArgumentTests {
     }
 
     @Test
+    fun generationModes() {
+        when (parse(argv(["--format=json", "refresh", "a b/Cone.toml"]))) {
+            case Action.Refresh(val input, val options) -> {
+                assertEquals(Some(Path.fromString("a b/Cone.toml")), input)
+                assertTrue(options.json)
+            }
+
+            else -> fail(Some("expected refresh"))
+        }
+        assertEquals(execute(argv(["help", "refresh"])), execute(argv(["refresh", "-h"])))
+        when (request(["search", "x", "--project=a b"]).site) {
+            case Site.Project(val input) -> assertEquals(Path.fromString("a b"), input)
+            else -> fail(Some("expected project"))
+        }
+        val coordinate = "sample.lib:my-lib:1.2.3-pre.1+build.01"
+        when (request(["--package", coordinate, "show", "x"]).site) {
+            case Site.Package(val selected) -> assertEquals(coordinate, selected)
+            else -> fail(Some("expected package"))
+        }
+        for (
+            values in [
+                ["refresh", "a", "b"],
+                ["refresh", "--docs", "x"],
+                ["--cone", "c", "refresh"],
+                ["--project", ".", "refresh"],
+                ["refresh", "--package", coordinate],
+                ["--project", ".", "show", "x", "--docs", "a"],
+                ["--package", coordinate, "show", "x", "--project", "."],
+                ["--docs", "a", "--package", coordinate, "search", "x"],
+                ["--project=", "search", "x"]
+            ]
+        ) {
+            val error = assertFailsWith<ApiError> { parse(argv(values)) }
+            assertEquals(2, error.exitCode)
+        }
+    }
+
+    @Test
+    fun rejectsMalformedPackageCoordinates() {
+        for (
+            text in [
+                "",
+                "name",
+                "g:name",
+                "g:name:*",
+                "g:name:1.0",
+                "g:n:1.0.0:extra",
+                "g:n:0.1.01",
+                "g:n:1.0.0-alpha.01",
+                "g:n:1.0.0+",
+                "g:n:1.0.0-",
+                "g:n:0.1.0\"\n[tool.install]",
+                "g:../x:1.0.0",
+                "g..b:n:1.0.0",
+                "1:n:1.0.0"
+            ]
+        ) {
+            val error = assertFailsWith<ApiError> { parse(argv(["--package", text, "show", "x"])) }
+            assertEquals(2, error.exitCode)
+        }
+    }
+
+    @Test
     fun targetValidationAndSelection() {
         assertTrue(knownTarget(defaultTarget()))
+        assertEquals("aarch64-apple-darwin", generationTarget("arm64-apple-macosx15.0"))
+        assertEquals("x86_64-unknown-linux-gnu", generationTarget("x86_64-linux-gnu"))
         for (
             name in [
                 "wasm32-unknown-wasmgc",

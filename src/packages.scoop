@@ -1,0 +1,122 @@
+package scoop.api
+
+import scoop.collections.*
+import scoop.map
+import scoop.orElse
+import scoop.platform.env.*
+import scoop.platform.fs.*
+import scoop.platform.system.*
+import scoop.text.*
+
+private fun coordinateName(value: String): Boolean = value
+    .split('.')
+    .all { part ->
+        part !=
+            "" &&
+            part.slice(0L, 1L).all { it in 'a'..'z' } &&
+            part.all { it in 'a'..'z' || it in '0'..'9' || it == '-' }
+    }
+
+private fun numberComponent(part: String): Boolean = part !=
+    "" &&
+    part.all { it in '0'..'9' } &&
+    (part == "0" || !part.startsWith("0"))
+
+private fun identifiers(value: String, prerelease: Boolean): Boolean = value
+    .split('.')
+    .all { part ->
+        part !=
+            "" &&
+            part.all { it in '0'..'9' || it in 'a'..'z' || it in 'A'..'Z' || it == '-' } &&
+            (!prerelease || !part.all { it in '0'..'9' } || numberComponent(part))
+    }
+
+private fun exactVersion(version: String): Boolean {
+    val build = version.split('+', 2L)
+    val release = build[0L].split('-', 2L)
+    val numbers = release[0L].split('.')
+    return numbers.size ==
+        3L &&
+        numbers.all { numberComponent(it) && it.toULongOrNone() != None } &&
+        (release.size == 1L || identifiers(release[1L], true)) &&
+        (build.size == 1L || identifiers(build[1L], false))
+}
+
+// Accept only a literal coordinate. Neither version ranges nor TOML fragments
+// may be interpolated into the isolated consumer's manifest.
+fun packageCoordinate(text: String): String {
+    val parts = text.split(':')
+    if (parts.size !=
+        3L ||
+        !coordinateName(parts[0L]) ||
+        !coordinateName(parts[1L]) ||
+        !exactVersion(parts[2L])
+    )
+        badSyntax("--package requires an exact group:name:version, e.g. scoop:scoop.json:0.1.1")
+    return text
+}
+
+private fun envPath(name: String): Path? = environmentVariable(name).map { Path.fromOsString(it) }
+
+// The discovery catalog used by pm search may be absent even after pm fetch.
+// Let PM select its default registry. Separate locks when its configuration,
+// package source cache, compiler installation or target changes.
+private fun configKey(): Long {
+    val base = when (operatingSystem) {
+        case OperatingSystem.Windows -> envPath("APPDATA")
+        case OperatingSystem.Darwin -> homeDirectory()?.at("Library/Application Support")
+        else -> envPath("XDG_CONFIG_HOME").orElse { homeDirectory()?.at(".config") }
+    }
+    val config = (base ?: return 0L).at("scoop/config.toml")
+    return if (config.exists()) config.readTextLossy().hash() else 0L
+}
+
+private fun Generator.packageRoot(coordinate: String): Path {
+    val home = envPath("SCOOP_HOME") ?:
+        homeDirectory()?.at(".scoop") ?:
+        throw ApiError(1, "E2302", "cannot locate package documentation cache, set SCOOP_HOME")
+    val key = f"${coordinate}/${canonical}/${driver.hash()}/${sysroot?.hash() ?: 0L}/${
+        configKey()
+    }/${envPath("SCOOP_PACKAGE_CACHE_DIR")?.hash() ?: 0L}"
+    return currentDirectory().resolve(home).at("cache/scoop-api/" + key.hash().toString())
+}
+
+private fun initialize(path: Path, text: String) {
+    if (!path.exists()) {
+        path.writeText(text)
+    } else if (path.readTextLossy() != text) {
+        invalidData("unexpected contents in package documentation cache " + path.display())
+    }
+}
+
+fun packageSite(coordinate: String, options: Options): GeneratedSite {
+    val generator = Generator(options)
+    val root = generator.packageRoot(coordinate)
+    val parts = coordinate.split(':')
+    val manifest = "schema = 1\n[cone]\ngroup = \"local.apidoc\"\nname = \"reader\"\n" +
+        "version = \"0.1.0\"\nkind = \"library\"\n\n[dependencies]\n" +
+        f"\"${parts[0L]}:${parts[1L]}\" = \"=${parts[2L]}\"\n"
+    val hint = Help(
+        "H2101",
+        "make sure the exact library and its dependencies are cached, or use --project with a resolved Cone"
+    )
+    root.createDirectories()
+    return File
+        .open(root.at("prepare.lock"), OpenOptions(write = true, create = true))
+        .use { lock ->
+            lock
+                .withLock {
+                    root.at("src").createDirectories()
+                    initialize(root.at("Cone.toml"), manifest)
+                    initialize(root.at("src/reader.scoop"), "package local.apidoc\n")
+                    generator
+                        .document(
+                            root,
+                            root.at("docs"),
+                            root.at("Cone.lock").exists(),
+                            hint,
+                            Some(coordinate)
+                        )
+                }
+        }
+}
