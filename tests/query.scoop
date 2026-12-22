@@ -126,6 +126,15 @@ private class QueryTests {
     }
 
     @Test
+    fun packageScopeIncludesReexportsAndIntersectsConeFilter() {
+        val selected = site.query(Selection("show", "choose", Some(provider)), Some(facade))
+        assertEquals(1L, selected.total)
+        assertEquals("second", selected.items[0L].key)
+        assertEquals(0L, site.query(Selection("show", "chooseMore"), Some(facade)).total)
+        assertEquals(0L, site.query(Selection("show", "choose", Some("other")), Some(facade)).total)
+    }
+
+    @Test
     fun memberAndRendering() {
         val item = site.query(Selection("show", "item", Some(facade), Some("BOX")))
         assertEquals(1L, item.total)

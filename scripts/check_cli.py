@@ -5,12 +5,15 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def invoke(*args, code=0, env=None):
-    result = subprocess.run(args, capture_output=True, check=False, env=env, timeout=90)
+def invoke(*args, code=0, env=None, cwd=None):
+    result = subprocess.run(
+        args, capture_output=True, check=False, env=env, cwd=cwd, timeout=90
+    )
     assert result.returncode == code, (args, result)
     output, other = (
         (result.stderr, result.stdout) if code else (result.stdout, result.stderr)
@@ -29,6 +32,7 @@ group = "sample.{name}"
 name = "{name}"
 version = "0.1.0"
 kind = "library"
+description = "Local test fixture"
 {dependencies}""",
         encoding="utf-8",
     )
@@ -36,6 +40,168 @@ kind = "library"
         f"package sample.{name}\n\n{source}\n", encoding="utf-8"
     )
     return folder
+
+
+def toolchain_driver(driver):
+    # The scoopup proxy needs the original home. Pin the paired driver before
+    # moving the package test into a private home and local registry.
+    path = Path(shutil.which(driver) or driver).absolute()
+    proxy = path.with_name("scoopup.exe" if os.name == "nt" else "scoopup")
+    if proxy.exists():
+        for line in invoke(proxy, "show").splitlines():
+            if line.startswith("Root: "):
+                return Path(line.removeprefix("Root: ")) / "bin" / path.name
+    return path
+
+
+def check_packages(driver, reader, root):
+    driver = toolchain_driver(driver)
+    home = root / "isolated home"
+    config = home / (
+        "Library/Application Support" if sys.platform == "darwin" else "config"
+    )
+    (config / "scoop").mkdir(parents=True)
+    (config / "scoop/config.toml").write_text(
+        '[registry]\ndefault = "local"\n', encoding="utf-8"
+    )
+    commands = home / "commands"
+    commands.mkdir()
+    shutil.copy2(
+        reader, commands / ("scoop-api.exe" if os.name == "nt" else "scoop-api")
+    )
+    env = {
+        **os.environ,
+        "SCOOP_HOME": str(home),
+        "HOME": str(home),
+        "APPDATA": str(config),
+        "XDG_CONFIG_HOME": str(config),
+        "SCOOP_PACKAGE_CACHE_DIR": str(home / "packages"),
+    }
+    library = cone(
+        home, "base", "public fun value(): Int = 42\npublic fun other(): Int = 0"
+    )
+    facade = cone(
+        home,
+        "facade",
+        "public import sample.base.value as number",
+        '[dependencies]\n"sample.base:base" = "=0.1.0"\n',
+    )
+    for project in (library, facade):
+        subprocess.run(
+            [driver, "pm", "publish", "--offline", "--registry", "local", project],
+            env=env,
+            check=True,
+            timeout=90,
+        )
+
+    # A broken, unrelated project must have no effect on a standalone lookup.
+    unrelated = root / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "Cone.toml").write_text("invalid", encoding="utf-8")
+
+    def show(package, name, code=0):
+        return json.loads(
+            invoke(
+                driver,
+                "api",
+                "show",
+                name,
+                "--package",
+                package,
+                "--format=json",
+                cwd=unrelated,
+                env=env,
+                code=code,
+            )
+        )
+
+    coordinate = "sample.facade:facade:0.1.0"
+    result = show(coordinate, "number")
+    (item,) = result["items"]
+    assert item["coordinate"] == "sample.base:base:0.1.0"
+    assert any(binding["coordinate"] == coordinate for binding in item["imports"])
+    (lock,) = (home / "cache/scoop-api").glob("*/Cone.lock")
+    first = lock.read_bytes()
+    assert show(coordinate, "other")["status"] == "empty"
+    assert show(coordinate, "number") == result
+    assert lock.read_bytes() == first
+    assert show("sample.facade:facade:9.0.0", "number", code=1)["code"] == "E2202"
+    assert [p.name for p in unrelated.iterdir()] == ["Cone.toml"]
+
+
+def check_project(driver, reader, root, provider, consumer, target):
+    env = {**os.environ, "SCOOP_DRIVER": str(shutil.which(driver) or driver)}
+
+    def run(*args, code=0, cwd=root):
+        return json.loads(
+            invoke(reader, "--format=json", *args, code=code, env=env, cwd=cwd)
+        )
+
+    lock = consumer / "Cone.lock"
+    original = lock.read_bytes()
+    site = consumer / "target/scoop-api" / target
+    result = run("show", "showReading", "--project", consumer / "Cone.toml")
+    assert result["items"][0]["coordinate"] == "sample.provider:provider:0.1.0"
+    index = site / "api/index.json"
+    modified = index.stat().st_mtime_ns
+    refreshed = run("refresh", cwd=consumer / "src")
+    assert Path(refreshed.pop("docs")).samefile(site)
+    assert refreshed == {
+        "schema": 1,
+        "kind": "refresh",
+        "status": "ok",
+        "target": target,
+        "coneCount": 2,
+    }
+    assert index.stat().st_mtime_ns == modified
+    assert run("--docs", site, "show", "showReading") == result
+    assert lock.read_bytes() == original
+
+    source = provider / "src/api.scoop"
+    previous = source.read_text(encoding="utf-8")
+    source.write_text("invalid Scoop\n", encoding="utf-8")
+    failure = run("refresh", consumer, code=1)
+    assert (failure["schema"], failure["code"]) == (2, "E2202")
+    assert "scoop doc" in failure["message"]
+    assert run("--docs", site, "show", "showReading") == result
+    source.write_text(previous, encoding="utf-8")
+    assert lock.read_bytes() == original
+
+    missing = cone(root, "unlocked", "public fun absent(): Int = 1")
+    error = run("--project", missing, "search", "absent", code=1)
+    assert "scoop pm resolve" in error["notes"][0]["message"]
+    assert not (missing / "Cone.lock").exists()
+
+    # The two read-only modes still work with an unusable driver.
+    disabled = {**env, "SCOOP_DRIVER": str(root / "nonexistent")}
+    args = ["show", "showReading", "--format=json"]
+    assert json.loads(invoke(reader, "--docs", site, *args, env=disabled)) == result
+    assert (
+        json.loads(
+            invoke(reader, "--sysroot", root / "selected sdk", *args, env=disabled)
+        )
+        == result
+    )
+    assert not (root / "target").exists()
+
+    workspace = root / "workspace"
+    for name in ("one", "two"):
+        cone(workspace, name, "public fun answer(): Int = 42")
+    (workspace / "Cone.toml").write_text(
+        'schema = 1\n[workspace]\nmembers = ["one", "two"]\n', encoding="utf-8"
+    )
+    assert "member" in run("refresh", workspace, code=2)["message"]
+    subprocess.run(
+        [driver, "pm", "resolve", workspace, "--workspace", "--offline"],
+        check=True,
+        capture_output=True,
+        timeout=90,
+    )
+    for name in ("one", "two"):
+        member = workspace / name
+        result = run("--project", member, "show", "answer")
+        assert result["items"][0]["coordinate"] == f"sample.{name}:{name}:0.1.0"
+        assert (member / "target/scoop-api" / target / "api/index.json").is_file()
 
 
 def check(driver, reader, root):
@@ -162,6 +328,7 @@ public import sample.provider.describe as `show reading`""",
         )
         assert result.returncode == 0 and not result.stderr, result
 
+    check_project(driver, reader, root, provider, consumer, target)
     for folder in (consumer, provider):
         path = folder / "src/api.scoop"
         path.write_text(
@@ -174,7 +341,20 @@ public import sample.provider.describe as `show reading`""",
         "formatReading"
         in query("show", "showReading")["items"][0]["declaration"]["signature"]
     )
-    print("Published site and command dispatch passed.")
+    updated = json.loads(
+        invoke(
+            reader,
+            "--project",
+            consumer,
+            "show",
+            "showReading",
+            "--format=json",
+            env={**os.environ, "SCOOP_DRIVER": str(shutil.which(driver) or driver)},
+        )
+    )
+    assert "formatReading" in updated["items"][0]["declaration"]["signature"]
+    check_packages(driver, reader, root)
+    print("Published, project and package queries passed.")
 
 
 def main():
@@ -183,7 +363,9 @@ def main():
     parser.add_argument("--reader", required=True, type=Path)
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
-        check(args.driver, args.reader.resolve(), Path(directory).resolve())
+        root = Path(directory).resolve() / "API test"
+        root.mkdir()
+        check(args.driver, args.reader.resolve(), root)
 
 
 if __name__ == "__main__":

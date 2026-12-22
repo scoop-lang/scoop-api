@@ -6,19 +6,30 @@ import scoop.platform.fs.Path
 import scoop.platform.system.OsString
 import scoop.text.*
 
-struct Request(
-    val selection: Selection,
-    val json: Boolean,
-    val docs: Path?,
-    val sysroot: Path?,
-    val target: String?
-)
-
-enum Action {
-    Help(String), Query(Request)
+enum Site {
+    ReadOnly(Path?), Project(Path), Package(String)
 }
 
-private val globals = ["--sysroot", "--docs", "--target", "--cone", "--receiver", "--format"]
+struct Options(val json: Boolean, val sysroot: Path?, val target: String?)
+
+struct Request(val selection: Selection, val site: Site, val options: Options)
+
+enum Action {
+    Help(String), Query(Request), Refresh(Path?, Options)
+}
+
+private val commands = ["search", "show", "refresh", "help"]
+
+private val globals = [
+    "--sysroot",
+    "--docs",
+    "--project",
+    "--package",
+    "--target",
+    "--cone",
+    "--receiver",
+    "--format"
+]
 
 private const val formats = "\n  [possible values: text, json]"
 
@@ -63,7 +74,7 @@ private fun isFlag(value: String): Boolean = value.startsWith("-") && value != "
 // overrides the global value, but repetitions at the same level are errors.
 private class Parser(val program: String, val args: Array<OsString>) {
     private var command = ""
-    private var argument: String?
+    private var argument: OsString?
     private var index = 1L
     private val options = HashMap<String, OsString>()
     private val seen = ArrayList<String>()
@@ -79,7 +90,7 @@ private class Parser(val program: String, val args: Array<OsString>) {
 
     private fun unknownCommand(value: String, suggest: Boolean = true): Nothing = badSyntax(
         f"unrecognized subcommand '${value}'" +
-            (if (suggest) tip(value, "subcommand", ["search", "show", "help"]) else ""),
+            (if (suggest) tip(value, "subcommand", commands) else ""),
         synopsis()
     )
 
@@ -115,7 +126,7 @@ private class Parser(val program: String, val args: Array<OsString>) {
     private fun help(): Action {
         while (index < args.size) {
             val name = args[index].text()
-            if (command != "" || name !in ["show", "search", "help"]) unknownCommand(name, false)
+            if (command != "" || name !in commands) unknownCommand(name, false)
             command = name
             index += 1L
         }
@@ -152,7 +163,7 @@ private class Parser(val program: String, val args: Array<OsString>) {
             index += 1L
             next
         }
-        if (name == "--docs" || name == "--sysroot") {
+        if (name in ["--docs", "--sysroot", "--project"]) {
             if (value.toByteArray().size == 0L) missing(name)
         } else {
             val text = value.text()
@@ -205,7 +216,7 @@ private class Parser(val program: String, val args: Array<OsString>) {
                 option(name, raw, name != token)
             } else if (command == "") {
                 if (literal) {
-                    val tip = if (token in ["search", "show", "help"])
+                    val tip = if (token in commands)
                         f"\n\n  tip: subcommand '${
                             token
                         }' exists; to use it, remove the '--' before it"
@@ -214,13 +225,13 @@ private class Parser(val program: String, val args: Array<OsString>) {
                     badSyntax(f"unexpected argument '${token}' found" + tip, synopsis())
                 }
                 if (token == "help") return help()
-                if (token != "search" && token != "show") unknownCommand(token)
+                if (token !in commands) unknownCommand(token)
                 command = token
                 seen.clear()
             } else if (argument != None) {
                 badSyntax(f"unexpected argument '${token}' found", synopsis())
             } else {
-                argument = Some(raw.text())
+                argument = Some(raw)
             }
         }
         if (command == "") {
@@ -228,11 +239,33 @@ private class Parser(val program: String, val args: Array<OsString>) {
             badSyntax(
                 f"'${
                     program
-                }' requires a subcommand but one was not provided\n  [subcommands: search, show, help]",
+                }' requires a subcommand but one was not provided\n  [subcommands: search, show, refresh, help]",
                 synopsis()
             )
         }
-        val text = argument ?:
+        val settings = Options(
+            options["--format"]?.text() == Some("json"),
+            options["--sysroot"].map { Path.fromOsString(it) },
+            options["--target"]?.text()
+        )
+        if (command == "refresh") {
+            for (name in ["--docs", "--project", "--package", "--cone", "--receiver"]) {
+                if (options.containsKey(name))
+                    badSyntax(f"'${name}' cannot be used with 'refresh'", synopsis())
+            }
+            if (argument?.toByteArray()?.size == Some(0L))
+                badSyntax("project path must be nonempty", synopsis())
+            return Action.Refresh(argument.map { Path.fromOsString(it) }, settings)
+        }
+        val sources = ["--docs", "--project", "--package"].filter { options.containsKey(it) }
+        if (sources.size > 1L)
+            badSyntax("--docs, --project and --package are mutually exclusive", synopsis())
+        val site = when (sources.firstOrNone()) {
+            case Some("--project") -> Site.Project(Path.fromOsString(options["--project"]!!))
+            case Some("--package") -> Site.Package(packageCoordinate(options["--package"]!!.text()))
+            else -> Site.ReadOnly(options["--docs"].map { Path.fromOsString(it) })
+        }
+        val text = argument?.text() ?:
             badSyntax(
                 "the following required arguments were not provided:\n  " + positional(command),
                 usage(program, command, seen.joinToString("") { it.metavar() + " " })
@@ -247,16 +280,7 @@ private class Parser(val program: String, val args: Array<OsString>) {
             offset,
             limit
         )
-        return Action
-            .Query(
-                Request(
-                    selection,
-                    options["--format"]?.text() == Some("json"),
-                    options["--docs"].map { Path.fromOsString(it) },
-                    options["--sysroot"].map { Path.fromOsString(it) },
-                    options["--target"]?.text()
-                )
-            )
+        return Action.Query(Request(selection, site, settings))
     }
 }
 

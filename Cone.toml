@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop-api"
-version = "0.1.0"
+version = "0.1.1"
 kind = "executable"
 license = "MIT OR Apache-2.0"
 authors = [{ name = "Scoop contributors", url = "https://github.com/scoop-lang" }]
@@ -12,7 +12,7 @@ homepage = "https://scoop-lang.org/"
 readme = "README.md"
 categories = ["tools"]
 keywords = ["api", "cli", "documentation", "scoop"]
-description = "离线搜索 Scoop API 文档，查看声明、重载、导入路径和源码位置"
+description = "离线查询 Scoop API，按需生成项目依赖和已缓存库的文档"
 
 [[sources]]
 path = "src"
@@ -30,6 +30,9 @@ when = { env = ["none", "gnu", "msvc-ucrt", "llvm-mingw-msvcrt", "llvm-mingw-ucr
 "scoop:scoop.json" = "0.1.1"
 "scoop:scoop.platform" = "0.1.2"
 "scoop:scoop.std" = "0.1.1"
+
+[build-dependencies]
+"scoop:scoop-codec-generator" = "0.1.0"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"
