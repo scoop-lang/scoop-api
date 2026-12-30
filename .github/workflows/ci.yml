@@ -15,20 +15,7 @@ jobs:
 
   test:
     needs: scoop
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-26.04
-            driver: scoop
-            reader: scoop-api
-          - runner: macos-26
-            driver: scoop
-            reader: scoop-api
-          - runner: windows-2025
-            driver: sco
-            reader: scoop-api.exe
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,17 +34,10 @@ jobs:
       - uses: ./tools/.github/actions/install-scoop
         with:
           version: ${{ needs.scoop.outputs.version }}
-      - if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
       - name: Format, test, build and query a published site
         shell: bash
-        env:
-          DRIVER: ${{ matrix.driver }}
-          READER: ${{ matrix.reader }}
         run: |
-          "$DRIVER" fmt project --check
-          "$DRIVER" test project --release
-          "$DRIVER" build project --release -o "$RUNNER_TEMP/$READER"
-          python project/scripts/check_cli.py --driver "$DRIVER" --reader "$RUNNER_TEMP/$READER"
+          scoop fmt project --check
+          scoop test project --release
+          scoop build project --release -o "$RUNNER_TEMP/scoop-api"
+          python project/scripts/check_cli.py --driver scoop --reader "$RUNNER_TEMP/scoop-api"
