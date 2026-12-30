@@ -67,7 +67,7 @@ python3 scripts/check_cli.py --reader target/bin/scoop-api
 scoop pm package . --check
 ```
 
-Scoop 测试覆盖[查询](tests/query.scoop)、[参数与目标选择](tests/arguments.scoop)、[文档格式与读取错误](tests/site.scoop)。[命令行测试](https://github.com/scoop-lang/scoop-api/blob/main/scripts/check_cli.py) 使用临时工作区和隔离的本地 registry 验证增量刷新、失败恢复、包查询、驱动转发、标准流和退出码。[CI](https://github.com/scoop-lang/scoop-api/blob/main/.github/workflows/ci.yml) 在 Linux、macOS 和 Windows 上直接运行新构建的程序。
+Scoop 测试覆盖[查询](tests/query.scoop)、[参数与目标选择](tests/arguments.scoop)、[文档格式与读取错误](tests/site.scoop)。[命令行测试](https://github.com/scoop-lang/scoop-api/blob/main/scripts/check_cli.py) 使用临时工作区和隔离的本地 registry 验证增量刷新、失败恢复、包查询、驱动转发、标准流和退出码。[CI](https://github.com/scoop-lang/scoop-api/blob/main/.github/workflows/ci.yml) 在 Linux x86-64 上直接运行新构建的程序。
 
 目标默认值、完整名称和别名来自编译器的 [targets.toml](https://github.com/scoop-lang/scoop/blob/main/compiler/target-data/targets.toml)。更新目标时运行以下命令，并提交变更后的 [data/targets.json](data/targets.json)。构建时嵌入这份数据，用户安装时无需编译器源码。
 
