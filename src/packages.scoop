@@ -52,7 +52,7 @@ fun packageCoordinate(text: String): String {
         !coordinateName(parts[1L]) ||
         !exactVersion(parts[2L])
     )
-        badSyntax("--package requires an exact group:name:version, e.g. scoop:scoop.json:0.1.1")
+        badSyntax("--package requires an exact group:name:version, e.g. scoop:scoop.json:0.2.0")
     return text
 }
 

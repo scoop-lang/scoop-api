@@ -17,7 +17,7 @@ scoop api refresh --format json
 ## 在项目外查库
 
 ```sh
-scoop api --package scoop:scoop.json:0.1.1 show parse --receiver Json
+scoop api --package scoop:scoop.json:0.2.0 show parse --receiver Json
 ```
 
 `--package` 接受已缓存库的完整坐标 `group:name:version`，只展示该库及其重导出的 API。它使用用户默认 registry，在 `$SCOOP_HOME/cache/scoop-api/`（默认 `~/.scoop/cache/scoop-api/`）下创建独立 Cone。首次用 `--offline` 解析精确版本并生成站点，后续用 `--frozen` 复用独立锁文件。缺少离线解析所需的索引、源码或传递依赖时会报错。独立解析的传递依赖版本可能和项目不同，核对项目实际使用的版本请用 `--project`。
@@ -77,7 +77,7 @@ python3 scripts/update_targets.py ../scoop/compiler/target-data/targets.toml
 
 ## 发布到 Scoop Registry
 
-[Release](https://github.com/scoop-lang/scoop-api/blob/main/.github/workflows/release.yml) 使用与 `scoop-example` 相同的工具链选择和 Registry 发布流程。首次发布的标签为 `scoop/scoop-api/v0.1.0`，后续版本的标签须与 `Cone.toml` 一致。
+[Release](https://github.com/scoop-lang/scoop-api/blob/main/.github/workflows/release.yml) 使用与 `scoop-example` 相同的工具链选择和 Registry 发布流程。本次发布的标签为 `scoop/scoop-api/v0.2.0`，标签须与 `Cone.toml` 一致。
 
 1. 在 Actions 中手动运行 Release，填写预期标签。流程会构建、测试、检查源码包，在模拟 S3 中验证发布和重试，并保存 `registry-candidate`。手动运行不会写入 R2。
 2. 设置仓库变量 `R2_ENDPOINT_URL` 和 `R2_BUCKET_NAME`，以及 Actions secrets `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY`。

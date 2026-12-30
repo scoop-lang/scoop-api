@@ -10,7 +10,7 @@ import scoop.platform.fs.*
 import scoop.platform.system.*
 import scoop.text.*
 
-private val targets = Json.parse(includeStr("../data/targets.json"))
+private fun readTargets(): JsonValue = Json.parse(includeStr("../data/targets.json"))
 
 fun defaultTarget(): String {
     val os = when (operatingSystem) {
@@ -24,7 +24,7 @@ fun defaultTarget(): String {
         case Architecture.X86_64 -> "x86_64"
         else -> "unknown"
     }
-    return targets["defaults"]!![f"${os}/${arch}/${hostEnvironment}"]?.asString() ?:
+    return readTargets()["defaults"]!![f"${os}/${arch}/${hostEnvironment}"]?.asString() ?:
         throw ApiError(
             2,
             "E2301",
@@ -35,6 +35,7 @@ fun defaultTarget(): String {
 
 // Published sites keep their literal names. The driver writes canonical triples.
 private fun canonicalTarget(name: String): String? {
+    val targets = readTargets()
     val exact = targets["names"]!![name]?.asString()
     if (exact != None) return exact
     for ((start, value) in targets["versioned"]!!.members()) {
